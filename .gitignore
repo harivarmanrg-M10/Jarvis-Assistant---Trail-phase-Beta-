@@ -21,3 +21,6 @@ token.json
 .DS_Store
 Thumbs.db
 .myenv/
+
+# Local HUD runtime state
+settings.json

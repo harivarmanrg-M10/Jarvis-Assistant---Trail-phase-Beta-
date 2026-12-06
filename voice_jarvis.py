@@ -21,11 +21,11 @@ try:
     openwakeword.utils.download_models(["hey_jarvis"])
     oww_model = openwakeword.Model(wakeword_models=["hey_jarvis"], inference_framework="onnx")
     # Score threshold for wake word
-    WAKE_THRESHOLD = 0.5
+    WAKE_THRESHOLD = 0.25
 except Exception as e:
     print(f"[WARN] openwakeword could not be initialized: {e}")
     oww_model = None
-    WAKE_THRESHOLD = 0.5
+    WAKE_THRESHOLD = 0.25
 
 from jarvis_engine import JarvisEngine
 
@@ -53,8 +53,9 @@ SLEEP_PHRASES = {"standby", "stand by", "go to sleep"}
 SHUTDOWN_PHRASES = {"shutdown jarvis", "shut down jarvis", "close jarvis", "exit jarvis"}
 
 
+
 def clean_for_tts(text: str) -> str:
-    """Remove stray markdown symbols as a safety net before TTS synthesis."""
+    """Remove stray mark down symbols as a safety net before TTS synthesis."""
     cleaned = re.sub(r"[*`#]+", "", text)
     cleaned = re.sub(r"\s+", " ", cleaned)
     return cleaned.strip()
@@ -133,7 +134,7 @@ def transcribe_audio(whisper_model: WhisperModel, audio: np.ndarray) -> str:
     return text
 
 
-async def speak_text(text: str) -> None:
+async def speak_text(text: str, voice: str = "en-GB-RyanNeural") -> None:
     """Synthesize speech with edge-tts and play it via pygame."""
     tts_text = clean_for_tts(text)
     if not tts_text:
@@ -161,11 +162,19 @@ async def speak_text(text: str) -> None:
             except OSError:
                 pass
 
+async def run_voice_jarvis(bridge=None, settings=None) -> None:
+    def set_hud_state(hud_state: str) -> None:
+        if bridge is not None:
+            bridge.state_changed.emit(hud_state)
 
-async def run_voice_jarvis() -> None:
-    # --- Load Whisper STT ---
-    # Preferred: CUDA int8 on RTX 3050 (6GB VRAM) for better Indian English accuracy.
-    # Fall back to CPU int8 if CUDA DLLs are missing or device unavailable.
+    async def say(text: str) -> None:
+        set_hud_state("SPEAKING")
+        active_voice = settings.get_voice_id() if settings is not None else "en-GB-RyanNeural"
+        try:
+            await speak_text(text, voice=active_voice)
+        except TypeError:
+            await speak_text(text)
+
     try:
         import torch
         _HAS_CUDA = torch.cuda.is_available()
@@ -197,7 +206,6 @@ async def run_voice_jarvis() -> None:
     # --- Wake-word model ready? ---
     if oww_model is None:
         print("[WARN] Wake-word model not available; listening for speech only.")
-        # Fall back to speech-only mode (no wake-word)
         sleeping = True
     else:
         sleeping = True
@@ -207,8 +215,9 @@ async def run_voice_jarvis() -> None:
         async with JarvisEngine() as engine:
             print(f"Connected! Loaded tools: {engine.tool_names}")
             state = SLEEPING if sleeping else ACTIVE
+            set_hud_state("SLEEPING" if state == SLEEPING else "LISTENING")
             print(
-                f"Voice Jarvis is ready. Say 'Hey Jarvis' to wake up (or speak directly).\n"
+                "Voice Jarvis is ready. Say 'Hey Jarvis' to wake up (or speak directly).\n"
             )
 
             # --- Inactivity timer in ACTIVE state ---
@@ -217,47 +226,52 @@ async def run_voice_jarvis() -> None:
             while True:
                 # ---- 1. Wake-word detection (continuous, low-latency) ----
                 if oww_model is not None and state == SLEEPING:
-                    # Read one chunk for wake-word prediction
                     try:
                         with sd.InputStream(
-                            samplerate=16000,
-                            channels=1,
-                            dtype="int16",
-                            blocksize=1280,
+                                samplerate=16000,
+                                channels=1,
+                                dtype="int16",
+                                blocksize=1280,
                         ) as ww_stream:
-                            indata, _ = ww_stream.read(1280)
-                            # Flatten 2D (1280, 1) array to 1D (1280,) for ONNX Runtime
-                            audio_chunk = indata.flatten().astype(np.int16)
-                            # oww_model.predict returns dict of scores per wakeword
-                            scores = oww_model.predict(audio_chunk)
-                        hey_jarvis_score = scores.get("hey_jarvis", 0)
-                        if hey_jarvis_score > WAKE_THRESHOLD:
-                            # Reset residual buffer so we don't double-trigger
-                            oww_model.reset()
-                            state = ACTIVE
-                            active_since = asyncio.get_event_loop().time()
-                            await speak_text("Online.")
-                            print("\n[Wake-word detected!] Say your command.\n")
+                            while state == SLEEPING and not stop_event.is_set():
+                                indata, _ = ww_stream.read(1280)
+                                audio_chunk = indata.flatten().astype(np.int16)
+                                scores = oww_model.predict(audio_chunk)
+                                hey_jarvis_score = max(scores.values(), default=0.0)
+
+                                if hey_jarvis_score > 0.10:
+                                    print(f"[Wake-word score: {hey_jarvis_score:.2f}]")
+
+                                if hey_jarvis_score >= WAKE_THRESHOLD:
+                                    oww_model.reset()
+                                    state = ACTIVE
+                                    active_since = asyncio.get_event_loop().time()
+                                    print("\n[Wake-word detected!] Say your command.\n")
+                                    break
+                                await asyncio.sleep(0.001)
+
+                        if state == ACTIVE:
+                            await say("Online.")
+                            set_hud_state("LISTENING")
                     except Exception as e:
                         print(f"[WARN] Wake-word listen error: {e}")
 
                 # ---- 2. If ACTIVE: listen, intercept controls, chat ----
                 if state == ACTIVE:
-                    # Record user utterance (silence-detection based)
+                    set_hud_state("LISTENING")
                     audio = await asyncio.to_thread(record_until_silence, stop_event)
                     if audio is None:
                         if stop_event.is_set():
                             break
-                        # No speech detected; check inactivity timeout
                         now = asyncio.get_event_loop().time()
                         if active_since is not None and (now - active_since) >= 20.0:
-                            await speak_text("Standing by.")
+                            await say("Standing by.")
                             state = SLEEPING
                             active_since = None
+                            set_hud_state("SLEEPING")
                             print("\n[Timeout] Returning to sleeping state.\n")
                         continue
 
-                    # Reset inactivity timer since we heard speech
                     active_since = asyncio.get_event_loop().time()
 
                     # Transcribe
@@ -267,25 +281,29 @@ async def run_voice_jarvis() -> None:
                     normalized = re.sub(r"[^\w\s]", "", transcript).strip().lower()
 
                     if normalized in SLEEP_PHRASES:
-                        await speak_text("Standing by.")
+                        await say("Standing by.")
                         state = SLEEPING
                         active_since = None
+                        set_hud_state("SLEEPING")
                         print("\n[Sleep phrase] Returning to sleeping state.\n")
                         continue
 
                     if normalized in SHUTDOWN_PHRASES:
-                        await speak_text("Shutting down.")
+                        await say("Shutting down.")
                         state = SHUTTING_DOWN
-                        # Break will exit the `async with` block, closing JarvisEngine
+                        if bridge is not None:
+                            bridge.shutdown_requested.emit("Voice shutdown command")
                         break
 
                     # Normal chat flow
-                    print(f"Jarvis thinking...")
+                    set_hud_state("THINKING")
+                    print("Jarvis thinking...")
                     try:
                         result = await engine.chat(transcript)
                     except Exception as exc:
                         print(f"[Error] {exc}")
-                        await speak_text("Sorry, I ran into an error processing that request.")
+                        await say("Sorry, I ran into an error processing that request.")
+                        set_hud_state("LISTENING")
                         continue
 
                     for call in result["tool_calls"]:
@@ -294,16 +312,14 @@ async def run_voice_jarvis() -> None:
 
                     reply = result["reply"]
                     print(f"Jarvis: {reply}\n")
-                    await speak_text(reply)
+                    await say(reply)
 
-                    # Brief pause so speaker audio does not immediately re-trigger
                     await asyncio.sleep(0.2)
+                    set_hud_state("LISTENING")
 
                 elif state == SHUTTING_DOWN:
-                    # Clean exit from the `async with JarvisEngine()` context
                     break
 
-                # Brief yield so the event loop can process other things
                 await asyncio.sleep(0.01)
 
     except (KeyboardInterrupt, asyncio.CancelledError):
