@@ -1,3 +1,4 @@
+![License: MIT](https://img.shields.io/badge/License-MIT-00F0FF.svg)
 # Jarvis-Assistant---Trail-phase-Beta-
 A local-first, hands-free Windows AI assistant powered by Ollama (Qwen3), Faster-Whisper, and FastMCP—built for 6GB VRAM GPUs with wake-word activation, modular system tools, and a floating desktop HUD
 # J.A.R.V.I.S. Lite — Local-First Hands-Free Windows AI Assistant
