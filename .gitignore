@@ -1,0 +1,23 @@
+# Python environments & cache
+venv/
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+
+# Secrets & environment variables (crucial for Phase 2 Gmail OAuth)
+.env
+credentials.json
+token.json
+
+# Temp audio / model caches
+*.mp3
+*.wav
+*.onnx
+
+# IDE / OS files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+.myenv/
